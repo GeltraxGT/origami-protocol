@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""origami CLI: fold | unfold | bench | demo.
+
+Exit codes: 0 success, 2 usage error, 1 runtime error (fold/unfold
+error, unreadable input, or the origami core is unavailable).
+
+Examples:
+    echo '{"id": 7, "name": "crane"}' | bin/origami fold --out crane.orgm
+    bin/origami unfold crane.orgm
+    bin/origami unfold crane.orgm --path '["name"]'
+    bin/origami bench
+    bin/origami demo
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+try:
+    from origami import FoldError, UnfoldError, fold, unfold
+
+    CORE_AVAILABLE = callable(fold) and callable(unfold)
+except Exception:  # core slice not merged yet, or broken import
+    fold = unfold = None
+    FoldError = UnfoldError = Exception
+    CORE_AVAILABLE = False
+
+
+def _require_core():
+    if not CORE_AVAILABLE:
+        print(
+            "error: origami core (origami.fold/unfold) is not available",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _read_bytes(path):
+    if path is None or path == "-":
+        return sys.stdin.buffer.read()
+    return Path(path).read_bytes()
+
+
+def _write_bytes(path, data):
+    if path is None or path == "-":
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    else:
+        Path(path).write_bytes(data)
+
+
+def _load_pattern(path):
+    if path is None:
+        return None
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def cmd_fold(args):
+    if not _require_core():
+        return 1
+    try:
+        obj = json.loads(_read_bytes(args.input).decode("utf-8"))
+        pattern = _load_pattern(args.pattern)
+        data = fold(obj, pattern)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print("error: cannot read JSON input: %s" % exc, file=sys.stderr)
+        return 1
+    except FoldError as exc:
+        print("fold error: %s" % exc, file=sys.stderr)
+        return 1
+    try:
+        _write_bytes(args.out, data)
+    except OSError as exc:
+        print("error: cannot write output: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_unfold(args):
+    if not _require_core():
+        return 1
+    try:
+        pattern = _load_pattern(args.pattern)
+        path = json.loads(args.path) if args.path is not None else None
+        if path is not None and not isinstance(path, list):
+            print("error: --path must be a JSON array, e.g. '[\"a\", 0]'",
+                  file=sys.stderr)
+            return 2
+        result = unfold(_read_bytes(args.input), pattern, path=path)
+    except json.JSONDecodeError as exc:
+        print("error: bad --path/--pattern JSON: %s" % exc, file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print("error: cannot read input: %s" % exc, file=sys.stderr)
+        return 1
+    except UnfoldError as exc:
+        print("unfold error: %s" % exc, file=sys.stderr)
+        return 1
+    text = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+    try:
+        _write_bytes(args.out, text.encode("utf-8"))
+    except OSError as exc:
+        print("error: cannot write output: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_bench(args):
+    bench_path = REPO_ROOT / "bench" / "benchmark.py"
+    if not bench_path.is_file():
+        print("error: bench/benchmark.py not found", file=sys.stderr)
+        return 1
+    spec = importlib.util.spec_from_file_location("origami_benchmark",
+                                                  bench_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    bench_argv = ["--repeats", str(args.repeats)]
+    if args.output:
+        bench_argv += ["--output", args.output]
+    return module.main(bench_argv)
+
+
+def cmd_demo(args):
+    if not _require_core():
+        return 1
+    pattern = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "fields": {"id": "int", "name": "str", "tags": {
+                "type": "array", "items": "str"}},
+        },
+    }
+    records = [
+        {"id": 1, "name": "crane", "tags": ["bird", "classic"]},
+        {"id": 2, "name": "frog", "tags": ["jumping"]},
+        {"id": 3, "name": "boat", "tags": ["water", "simple"]},
+    ]
+    folded = fold(records, pattern)
+    as_json = json.dumps(records, separators=(",", ":")).encode("utf-8")
+    print("Origami demo")
+    print("  records:        %s" % json.dumps(records))
+    print("  JSON bytes:     %d" % len(as_json))
+    print("  folded bytes:   %d (field names live in the pattern, "
+          "not per record)" % len(folded))
+    print("  unfolded:       %s" % json.dumps(unfold(folded, pattern)))
+    print("  partial unfold path [1, \"name\"]: %s"
+          % unfold(folded, pattern, path=[1, "name"]))
+    try:
+        fold([{"id": "one", "name": "crane", "tags": []}], pattern)
+    except FoldError as exc:
+        print("  fold error (expected): %s" % exc)
+    corrupted = bytearray(folded)
+    corrupted[-5] ^= 0xFF  # flip a payload byte; CRC must catch it
+    try:
+        unfold(bytes(corrupted), pattern)
+    except UnfoldError as exc:
+        print("  unfold error on corrupted data (expected): %s" % exc)
+    print("Folding is not compression -- run `bin/origami bench` for the "
+          "honest gzip comparison.")
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="origami",
+        description="Fold/unfold data along crease patterns. "
+                    "Exit 0 success, 2 usage error, 1 runtime error.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="command")
+    sub.required = True
+
+    p = sub.add_parser("fold", help="fold JSON (file or stdin) to bytes")
+    p.add_argument("input", nargs="?", default="-",
+                   help="JSON input file (default: stdin)")
+    p.add_argument("--pattern", help="crease pattern JSON file")
+    p.add_argument("--out", help="output file (default: stdout)")
+    p.set_defaults(func=cmd_fold)
+
+    p = sub.add_parser("unfold", help="unfold folded bytes to JSON")
+    p.add_argument("input", nargs="?", default="-",
+                   help="folded input file (default: stdin)")
+    p.add_argument("--pattern", help="crease pattern JSON file")
+    p.add_argument("--path",
+                   help='partial unfold path as a JSON array, '
+                        'e.g. \'["name"]\' or \'[1, "name"]\'')
+    p.add_argument("--out", help="output file (default: stdout)")
+    p.set_defaults(func=cmd_unfold)
+
+    p = sub.add_parser("bench", help="run bench/benchmark.py")
+    p.add_argument("--repeats", type=int, default=20)
+    p.add_argument("--output", help="results JSON path")
+    p.set_defaults(func=cmd_bench)
+
+    p = sub.add_parser("demo", help="small self-contained demonstration")
+    p.set_defaults(func=cmd_demo)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
