@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Origami Protocol — fold / unfold demo</title>
+<meta name="description" content="Interactive simulation: nested data folds flat along a crease pattern, unfolds fully or one branch at a time, and refuses corrupt bytes.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 L15 8 L8 15 L1 8 Z' fill='%23b3401e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="loading" role="status">Loading the folding table…</div>
+
+<header>
+  <p class="kicker">Origami Protocol · Slice C demo</p>
+  <h1>Fold data flat.<br>Unfold it into shape.</h1>
+  <p class="lede">A nested structure folds flat for storage or transit along a
+  <em>crease pattern</em> (a schema), then unfolds on arrival — fully, or one
+  branch at a time. Corrupt bytes are refused with an explicit error, never
+  silently turned into wrong data.</p>
+  <p class="honest"><strong>Honest label:</strong> this page is a
+  <strong>simulation</strong> running in your browser. It mirrors the Python
+  library's concept (pattern-guided folding, per-branch segments, CRC32
+  integrity) but is not the Python code, and its byte counts are simulation
+  counters — the authoritative numbers come from <code>bench/benchmark.py</code>
+  in the repository.</p>
+</header>
+
+<main>
+  <section class="controls" aria-label="Demo controls">
+    <label>Dataset
+      <select id="dataset">
+        <option value="order">Order + customer (nested record)</option>
+        <option value="telemetry">Device telemetry (nested arrays)</option>
+      </select>
+    </label>
+    <label>Crease pattern
+      <select id="pattern">
+        <option value="none">None — self-describing fold</option>
+        <option value="matching">Matching pattern — field names not stored</option>
+      </select>
+    </label>
+    <div class="buttons">
+      <button id="foldBtn" type="button">Fold flat</button>
+      <button id="unfoldBtn" type="button" disabled>Unfold fully</button>
+      <button id="corruptBtn" type="button" disabled>Corrupt one byte, then unfold</button>
+      <button id="restoreBtn" type="button" disabled>Restore clean bytes</button>
+    </div>
+    <p class="hint">Keyboard: every control is a real button or select —
+    Tab to reach it, Enter or Space to use it. Shortcuts: <kbd>F</kbd> fold,
+    <kbd>U</kbd> unfold. Animation honours <code>prefers-reduced-motion</code>.</p>
+  </section>
+
+  <p id="status" class="status" role="status" aria-live="polite">Status: unfolded — the structure is in shape.</p>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <section class="counters" aria-label="Size counters (simulation)">
+    <div><span class="num" id="jsonBytes">–</span><span class="cap">bytes as JSON (simulation counter)</span></div>
+    <div><span class="num" id="foldedBytes">–</span><span class="cap">bytes folded flat (simulation counter)</span></div>
+    <div><span class="num" id="ratio">–</span><span class="cap">folded ÷ JSON (simulation)</span></div>
+    <div><span class="num" id="patternNote">–</span><span class="cap">crease pattern in use</span></div>
+  </section>
+
+  <div class="stage">
+    <section aria-label="Structure shape">
+      <h2>Shape</h2>
+      <div id="shape" class="shape"></div>
+    </section>
+    <section aria-label="Folded flat segments">
+      <h2>Folded flat — one segment per top-level branch</h2>
+      <p class="hint">Each segment carries its own CRC32, so one branch can
+      unfold without materialising the rest. Use a segment's button for a
+      partial unfold.</p>
+      <div id="flat" class="flat"><p class="empty">Not folded yet — the shape above is unfolded.</p></div>
+    </section>
+  </div>
+
+  <section aria-label="What just happened">
+    <h2>Log</h2>
+    <ol id="log" class="log"></ol>
+  </section>
+</main>
+
+<footer>
+  <p>Origami Protocol — Python stdlib library; this demo has zero external
+  resources and works offline. Fold errors are explicit: corruption is
+  detected by checksum and refused, never guessed at.</p>
+</footer>
+
+<script src="origami.js"></script>
+</body>
+</html>
